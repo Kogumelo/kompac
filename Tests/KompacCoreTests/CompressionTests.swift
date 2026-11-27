@@ -192,7 +192,8 @@ func run(_ path: String, _ args: [String]) throws -> (status: Int32, out: String
         expectSameContent(src, x.location)
     }
 
-    @Test func cancelRemovesPartialArchive() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func cancelRemovesPartialArchive() async throws {
         let dir = try tempDir()
         defer { cleanup(dir) }
         let src = dir.appendingPathComponent("grande.bin")
@@ -203,11 +204,12 @@ func run(_ path: String, _ args: [String]) throws -> (status: Int32, out: String
         try h.close()
 
         for format in [ArchiveFormat.sevenZip, .tarXz] {
+            let gate = CancelGate()
             let task = Task {
-                try await Compressor.run(CompressionPlan(sources: [src], format: format, level: .maximum), with: tool) { _ in }
+                try await Compressor.run(CompressionPlan(sources: [src], format: format, level: .maximum), with: tool,
+                                         progress: gate.progress)
             }
-            try await Task.sleep(for: .milliseconds(300))
-            task.cancel()
+            await gate.cancel(task)
             await #expect(throws: ArchiveError.cancelled) { try await task.value }
             #expect(tree(dir) == ["grande.bin"], "partial file left over for \(format)")
         }

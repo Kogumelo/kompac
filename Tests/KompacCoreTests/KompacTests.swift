@@ -269,8 +269,9 @@ enum RealRAR {
         #expect(tree(r.location) == ["a.txt", "b.txt", "c.txt", "d.txt"])
     }
 
-    @Test func cancelRemovesPartialExtraction() async throws {
-        // a file large enough to leave time to cancel
+    @Test(.timeLimit(.minutes(1)))
+    func cancelRemovesPartialExtraction() async throws {
+        // a large file, so the cancellation usually lands while 7zz is still writing
         let dir = try tempDir()
         defer { cleanup(dir) }
         let src = dir.appendingPathComponent("grande.bin")
@@ -287,9 +288,9 @@ enum RealRAR {
         try FileManager.default.removeItem(at: src)
 
         let l = try await tool.list(archive)
-        let task = Task { try await Extractor.run(ExtractionPlan(archive: archive, listing: l), with: tool) { _ in } }
-        try await Task.sleep(for: .milliseconds(150))
-        task.cancel()
+        let gate = CancelGate()
+        let task = Task { try await Extractor.run(ExtractionPlan(archive: archive, listing: l), with: tool, progress: gate.progress) }
+        await gate.cancel(task)
         await #expect(throws: ArchiveError.cancelled) { try await task.value }
         #expect(tree(dir) == ["grande.7z"])
     }
@@ -298,6 +299,33 @@ enum RealRAR {
         #expect(Extractor.baseName(of: "backup.tar.gz") == "backup")
         #expect(Extractor.baseName(of: "fotos.zip") == "fotos")
         #expect(Extractor.baseName(of: "Backup2026.rar") == "Backup2026")
+        #expect(Extractor.baseName(of: "Fotos.TAR.XZ") == "Fotos")
+    }
+
+    /// Nothing existing is overwritten: "name 2", "name 3"…, with the extension kept at the end, and a broken
+    /// symbolic link counts as taken (moving onto it would replace the link).
+    @Test func uniqueNames() throws {
+        let dir = try tempDir()
+        defer { cleanup(dir) }
+        let fm = FileManager.default
+        let backup = dir.appendingPathComponent("Backup.fdb")
+        #expect(Extractor.uniqueURL(backup) == backup)
+        try Data().write(to: backup)
+        #expect(Extractor.uniqueURL(backup).lastPathComponent == "Backup 2.fdb")
+        try fm.createSymbolicLink(at: dir.appendingPathComponent("Backup 2.fdb"),
+                                  withDestinationURL: dir.appendingPathComponent("sumiu"))
+        #expect(Extractor.uniqueURL(backup).lastPathComponent == "Backup 3.fdb")
+        let folder = dir.appendingPathComponent("docs")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        #expect(Extractor.uniqueURL(folder).lastPathComponent == "docs 2")
+    }
+
+    /// 7zz rewrites its progress line with backspaces: the last "NN%" of a chunk wins, and above 100 is no percentage.
+    @Test func progressPercent() {
+        #expect(SevenZip.percent(in: Data("  5%\u{8}\u{8}\u{8}\u{8} 12% 3 - a.bin".utf8)) == 0.12)
+        #expect(SevenZip.percent(in: Data("100%".utf8)) == 1)
+        #expect(SevenZip.percent(in: Data("250%".utf8)) == nil)
+        #expect(SevenZip.percent(in: Data("Everything is Ok".utf8)) == nil)
     }
 
     /// Full extraction of the real, large RAR (`KOMPAC_REAL_RAR`).
@@ -336,6 +364,33 @@ final class ProgressLog: @unchecked Sendable {
     func set(_ v: Double) { lock.withLock { values.append(v) } }
     var last: Double? { lock.withLock { values.last } }
     var count: Int { lock.withLock { values.count } }
+}
+
+/// Holds an operation at its first progress report until the test has cancelled it, so the
+/// cancellation always arrives before the operation can finish — no timing involved. Progress is
+/// reported from inside the 7zz run, which looks at the cancellation only after the run returns.
+final class CancelGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reached = false
+    private let released = DispatchSemaphore(value: 0)
+    private let stream: AsyncStream<Void>
+    private let signal: AsyncStream<Void>.Continuation
+
+    init() { (stream, signal) = AsyncStream<Void>.makeStream() }
+
+    func progress(_: Double) {
+        let first = lock.withLock { defer { reached = true }; return !reached }
+        guard first else { return }
+        signal.yield()
+        released.wait()
+    }
+
+    /// Waits for the first progress report, cancels `task`, then lets the operation go on.
+    func cancel<T>(_ task: Task<T, Error>) async {
+        for await _ in stream { break }
+        task.cancel()
+        released.signal()
+    }
 }
 
 // MARK: - Preview
