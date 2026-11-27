@@ -171,6 +171,9 @@ func run(_ path: String, _ args: [String]) throws -> (status: Int32, out: String
         try Data("antigo".utf8).write(to: dir.appendingPathComponent("Archive.7z"))
         let r = try await Compressor.run(CompressionPlan(sources: sources, format: .sevenZip), with: tool) { _ in }
         #expect(r.location.lastPathComponent == "Archive 2.7z")
+        let t = try await Compressor.run(CompressionPlan(sources: sources, format: .tarGz), with: tool) { _ in }
+        let again = try await Compressor.run(CompressionPlan(sources: sources, format: .tarGz), with: tool) { _ in }
+        #expect([t, again].map(\.location.lastPathComponent) == ["Archive.tar.gz", "Archive 2.tar.gz"])
         #expect(FileManager.default.contents(atPath: dir.appendingPathComponent("Archive.7z").path) == Data("antigo".utf8))
     }
 
