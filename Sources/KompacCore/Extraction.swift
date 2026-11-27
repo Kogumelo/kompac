@@ -108,12 +108,12 @@ public enum Extractor {
         }
     }
 
-    /// "name", "name 2", "name 3"… (the extension stays at the end: "Backup 2.fdb").
+    /// "name", "name 2", "name 3"… (the extension stays at the end: "Backup 2.fdb", "Backup 2.tar.gz", "partes 2.7z.001").
     public static func uniqueURL(_ url: URL) -> URL {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) || isSymlink(url) else { return url }
         let dir = url.deletingLastPathComponent()
-        let ext = url.pathExtension
+        let ext = fullExtension(of: url)
         let stem = ext.isEmpty ? url.lastPathComponent : String(url.lastPathComponent.dropLast(ext.count + 1))
         var n = 2
         while true {
@@ -122,6 +122,15 @@ public enum Extractor {
             if !fm.fileExists(atPath: candidate.path) && !isSymlink(candidate) { return candidate }
             n += 1
         }
+    }
+
+    /// The extension the number must not split: "tar.gz" (any ".tar.*") and a volume's "7z.001", else the last one.
+    static func fullExtension(of url: URL) -> String {
+        let ext = url.pathExtension
+        let inner = url.deletingPathExtension().pathExtension
+        let volume = ext.count == 3 && ext.allSatisfy(\.isNumber) && !inner.allSatisfy(\.isNumber)
+        guard !inner.isEmpty, inner.lowercased() == "tar" || volume else { return ext }
+        return inner + "." + ext
     }
 
     private static func isSymlink(_ url: URL) -> Bool {

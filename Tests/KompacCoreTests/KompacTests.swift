@@ -318,6 +318,13 @@ enum RealRAR {
         let folder = dir.appendingPathComponent("docs")
         try fm.createDirectory(at: folder, withIntermediateDirectories: false)
         #expect(Extractor.uniqueURL(folder).lastPathComponent == "docs 2")
+        // the number goes before the whole extension: "Archive 2.tar.gz", not "Archive.tar 2.gz"
+        for name in ["Archive.tar.gz", "partes.7z.001", "notas.v1.txt"] {
+            try Data().write(to: dir.appendingPathComponent(name))
+        }
+        #expect(Extractor.uniqueURL(dir.appendingPathComponent("Archive.tar.gz")).lastPathComponent == "Archive 2.tar.gz")
+        #expect(Extractor.uniqueURL(dir.appendingPathComponent("partes.7z.001")).lastPathComponent == "partes 2.7z.001")
+        #expect(Extractor.uniqueURL(dir.appendingPathComponent("notas.v1.txt")).lastPathComponent == "notas.v1 2.txt")
     }
 
     /// 7zz rewrites its progress line with backspaces: the last "NN%" of a chunk wins, and above 100 is no percentage.
